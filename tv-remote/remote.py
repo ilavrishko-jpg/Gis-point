@@ -8,6 +8,7 @@
 """
 import argparse
 import base64
+import ipaddress
 import json
 import os
 import re
@@ -15,6 +16,7 @@ import select
 import socket
 import ssl
 import struct
+import subprocess
 import threading
 import time
 import urllib.request
@@ -42,16 +44,22 @@ def save_config(cfg):
 
 
 # ------------------------------------------------------------ пошук телевізора
-_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_TLS = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+_TLS.check_hostname = False  # у телевізора самопідписаний сертифікат
+_TLS.verify_mode = ssl.CERT_NONE
+_OPENER = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=_TLS))
 
 
 def tv_info(ip, timeout=2.0):
     """Повертає опис телевізора (назва, MAC) або None, якщо за адресою не Samsung TV."""
-    try:
-        with _OPENER.open(f"http://{ip}:8001/api/v2/", timeout=timeout) as r:
-            return json.load(r).get("device", {})
-    except (OSError, ValueError):
-        return None
+    for url in (f"http://{ip}:8001/api/v2/", f"https://{ip}:8002/api/v2/"):
+        try:
+            with _OPENER.open(url, timeout=timeout) as r:
+                return json.load(r).get("device", {})
+        except (OSError, ValueError):
+            pass
+    return None
 
 
 def lan_ip():
@@ -65,6 +73,33 @@ def lan_ip():
         s.close()
 
 
+def local_ips():
+    """Усі локальні IPv4-адреси комп'ютера (Wi-Fi, кабель; VPN теж потрапляє)."""
+    ips = [lan_ip()]
+    try:
+        ips += socket.gethostbyname_ex(socket.gethostname())[2]
+    except OSError:
+        pass
+    for cmd in (["ifconfig"], ["ip", "-4", "addr"], ["ipconfig"]):
+        try:
+            out = subprocess.run(cmd, capture_output=True, text=True, timeout=5).stdout
+        except (OSError, subprocess.SubprocessError):
+            continue
+        ips += re.findall(r"(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3})(?![\d.])", out)
+    good = []
+    for ip in ips:
+        try:
+            a = ipaddress.ip_address(ip)
+        except ValueError:
+            continue
+        last = int(ip.rsplit(".", 1)[1])
+        if (a.is_private and not a.is_loopback and not a.is_link_local
+                and last not in (0, 255) and ip not in good):
+            good.append(ip)
+    # домашні мережі 192.168.x.x перевіряємо першими
+    return sorted(good, key=lambda ip: not ip.startswith("192.168."))
+
+
 def ssdp_search(timeout=2.0):
     """IP-адреси пристроїв Samsung, що відгукнулися на SSDP-запит."""
     msg = (
@@ -74,19 +109,28 @@ def ssdp_search(timeout=2.0):
         "MX: 1\r\n"
         "ST: urn:samsung.com:device:RemoteControlReceiver:1\r\n\r\n"
     ).encode()
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.settimeout(timeout)
+    socks = []
+    for me in local_ips() or [""]:
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.bind((me, 0))  # шукаємо через кожен мережевий інтерфейс
+            for _ in range(2):
+                sock.sendto(msg, ("239.255.255.250", 1900))
+            socks.append(sock)
+        except OSError:
+            pass
     ips = []
-    try:
-        for _ in range(2):
-            sock.sendto(msg, ("239.255.255.250", 1900))
-        while True:
-            _, addr = sock.recvfrom(4096)
+    deadline = time.time() + timeout
+    while socks and time.time() < deadline:
+        ready = select.select(socks, [], [], max(0, deadline - time.time()))[0]
+        for sock in ready:
+            try:
+                _, addr = sock.recvfrom(4096)
+            except OSError:
+                continue
             if addr[0] not in ips:
                 ips.append(addr[0])
-    except OSError:
-        pass
-    finally:
+    for sock in socks:
         sock.close()
     return ips
 
@@ -111,11 +155,54 @@ def scan_subnet(prefix, skip=None):
 def discover():
     """Шукає телевізори Samsung у локальній мережі."""
     found = probe(ssdp_search(), timeout=2.0)
-    if not found:
-        me = lan_ip()
-        if not me.startswith("127."):
-            found = scan_subnet(me.rsplit(".", 1)[0], skip=me)
+    done = set()
+    for me in local_ips():
+        prefix = me.rsplit(".", 1)[0]
+        if found:
+            break
+        if prefix not in done:
+            done.add(prefix)
+            found = scan_subnet(prefix, skip=me)
     return found
+
+
+def port_open(ip, port, timeout=0.5):
+    try:
+        socket.create_connection((ip, port), timeout=timeout).close()
+        return True
+    except OSError as e:
+        return e
+
+
+def diagnose():
+    """Друкує, що саме бачить програма в мережі (запуск: remote.py --check)."""
+    ips = local_ips()
+    print("Адреси цього комп'ютера:", ", ".join(ips) or "не знайдено (немає мережі?)")
+    replies = ssdp_search()
+    print("Відповіли на пошук (SSDP):", ", ".join(replies) or "ніхто")
+    errors = {}
+    for me in ips:
+        prefix = me.rsplit(".", 1)[0]
+        hosts = [f"{prefix}.{i}" for i in range(1, 255) if f"{prefix}.{i}" != me]
+        with ThreadPoolExecutor(max_workers=64) as pool:
+            r1 = list(pool.map(lambda h: port_open(h, 8001), hosts))
+            r2 = list(pool.map(lambda h: port_open(h, 8002), hosts))
+        cand = [h for h, a, b in zip(hosts, r1, r2) if a is True or b is True]
+        for e in r1:
+            if e is not True:
+                errors[type(e).__name__ + ": " + str(e)] = errors.get(
+                    type(e).__name__ + ": " + str(e), 0) + 1
+        print(f"Мережа {prefix}.x — пристрої з відкритим портом ТВ (8001/8002):",
+              ", ".join(cand) or "немає")
+        for h in cand:
+            info = tv_info(h)
+            print(f"  {h}: " + (f"Samsung TV «{info.get('name', '?')}», "
+                                f"модель {info.get('modelName', '?')}"
+                                if info is not None else "не відповідає як Samsung TV"))
+    top = sorted(errors.items(), key=lambda kv: -kv[1])[:3]
+    print("Найчастіші помилки з'єднання:", "; ".join(f"{k} ×{v}" for k, v in top) or "немає")
+    tvs = discover()
+    print("Підсумок:", ", ".join(f"{t['name']} ({t['ip']})" for t in tvs) or "телевізор НЕ знайдено")
 
 
 def wake_on_lan(mac):
@@ -524,7 +611,12 @@ def main():
     ap = argparse.ArgumentParser(description="Пульт для Samsung Smart TV через Wi-Fi")
     ap.add_argument("--ip", help="IP-адреса телевізора (якщо не вказати — пошук у мережі)")
     ap.add_argument("--port", type=int, default=8080, help="порт вебсторінки пульта")
+    ap.add_argument("--check", action="store_true",
+                    help="лише перевірити мережу й показати, що знайдено")
     args = ap.parse_args()
+    if args.check:
+        diagnose()
+        return
 
     cfg = load_config()
     tv = SamsungTV(cfg)
