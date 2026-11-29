@@ -16,6 +16,7 @@ import select
 import socket
 import ssl
 import struct
+import sys
 import subprocess
 import threading
 import time
@@ -100,14 +101,15 @@ def local_ips():
     return sorted(good, key=lambda ip: not ip.startswith("192.168."))
 
 
-def ssdp_search(timeout=2.0):
-    """IP-адреси пристроїв Samsung, що відгукнулися на SSDP-запит."""
+def ssdp_search(timeout=2.0, st="urn:samsung.com:device:RemoteControlReceiver:1",
+                replies=None):
+    """IP-адреси пристроїв, що відгукнулися на SSDP-запит (типово — лише Samsung)."""
     msg = (
         "M-SEARCH * HTTP/1.1\r\n"
         "HOST: 239.255.255.250:1900\r\n"
         'MAN: "ssdp:discover"\r\n'
         "MX: 1\r\n"
-        "ST: urn:samsung.com:device:RemoteControlReceiver:1\r\n\r\n"
+        f"ST: {st}\r\n\r\n"
     ).encode()
     socks = []
     for me in local_ips() or [""]:
@@ -125,9 +127,11 @@ def ssdp_search(timeout=2.0):
         ready = select.select(socks, [], [], max(0, deadline - time.time()))[0]
         for sock in ready:
             try:
-                _, addr = sock.recvfrom(4096)
+                data, addr = sock.recvfrom(4096)
             except OSError:
                 continue
+            if replies is not None:
+                replies.setdefault(addr[0], []).append(data.decode("utf-8", "replace"))
             if addr[0] not in ips:
                 ips.append(addr[0])
     for sock in socks:
@@ -172,6 +176,110 @@ def port_open(ip, port, timeout=0.5):
         return True
     except OSError as e:
         return e
+
+
+def ping(ip):
+    if sys.platform == "darwin":
+        cmd = ["ping", "-c", "1", "-t", "1", ip]
+    elif sys.platform.startswith("win"):
+        cmd = ["ping", "-n", "1", "-w", "800", ip]
+    else:
+        cmd = ["ping", "-c", "1", "-W", "1", ip]
+    try:
+        return subprocess.run(cmd, capture_output=True, timeout=4).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def arp_table():
+    """IP → (MAC, ім'я) з таблиці сусідів операційної системи."""
+    table = {}
+    try:
+        out = subprocess.run(["arp", "-a"], capture_output=True, text=True, timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        return table
+    for line in out.splitlines():
+        ip = re.search(r"(\d{1,3}(?:\.\d{1,3}){3})", line)
+        mac = re.search(r"((?:[0-9a-fA-F]{1,2}[:-]){5}[0-9a-fA-F]{1,2})", line)
+        if ip and mac and mac.group(1).lower().replace("-", ":") != "ff:ff:ff:ff:ff:ff":
+            name = line.split()[0] if line.strip() and line.split()[0] not in ("?", ip.group(1)) else ""
+            table[ip.group(1)] = (mac.group(1).lower(), name.strip("()"))
+    return table
+
+
+def upnp_names():
+    """IP → опис пристрою (назва, виробник, модель), який він сам повідомляє в мережі."""
+    replies = {}
+    ssdp_search(timeout=3.0, st="ssdp:all", replies=replies)
+    names = {}
+    for ip, msgs in replies.items():
+        urls = []
+        for m in msgs:
+            loc = re.search(r"(?im)^location:\s*(\S+)", m)
+            if loc and loc.group(1) not in urls:
+                urls.append(loc.group(1))
+        for url in urls[:4]:
+            try:
+                with _OPENER.open(url, timeout=2) as r:
+                    xml = r.read(200000).decode("utf-8", "replace")
+            except (OSError, ValueError):
+                continue
+            parts = [re.search(rf"<{t}>([^<]*)</{t}>", xml) for t in
+                     ("friendlyName", "manufacturer", "modelName")]
+            text = ", ".join(x.group(1).strip() for x in parts if x and x.group(1).strip())
+            if text:
+                names[ip] = text
+                break
+        names.setdefault(ip, "відповідає на пошук, але без назви")
+    return names
+
+
+def list_devices():
+    """Друкує всі пристрої, які видно в мережі, і позначає схожі на телевізор."""
+    ips = local_ips()
+    print("Адреси цього комп'ютера:", ", ".join(ips) or "не знайдено (немає мережі?)")
+    hosts = []
+    for me in ips:
+        prefix = me.rsplit(".", 1)[0]
+        hosts += [h for h in (f"{prefix}.{i}" for i in range(1, 255))
+                  if h not in hosts and h != me]
+    print(f"Опитую {len(hosts)} адрес, це займе до пів хвилини…")
+    with ThreadPoolExecutor(max_workers=64) as pool:
+        alive = {h for h, ok in zip(hosts, pool.map(ping, hosts)) if ok}
+    arp = arp_table()
+    names = upnp_names()
+    seen = sorted((alive | set(names) | {h for h in arp if h in hosts}),
+                  key=lambda ip: tuple(int(x) for x in ip.split(".")))
+    tv_ports = (8001, 8002, 55000, 7676, 9197)
+    print(f"\nЗнайдено пристроїв: {len(seen)}")
+    likely = []
+    for ip in seen:
+        mac, host = arp.get(ip, ("", ""))
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            opened = [p for p, r in zip(tv_ports, pool.map(
+                lambda p: port_open(ip, p), tv_ports)) if r is True]
+        info = tv_info(ip, 1.5) if (8001 in opened or 8002 in opened) else None
+        desc = names.get(ip, "")
+        if info is not None:
+            desc = f"Samsung TV «{info.get('name', '?')}», модель {info.get('modelName', '?')}"
+        label = "; ".join(x for x in (desc, host, mac and f"MAC {mac}") if x) or "без назви"
+        is_tv = info is not None or bool(opened) or bool(
+            re.search(r"samsung|\btv\b|tizen", desc + " " + host, re.I))
+        if is_tv:
+            likely.append(ip)
+        ports = f" [порти ТВ: {', '.join(map(str, opened))}]" if opened else ""
+        print(f"  {ip:<16}{label}{ports}" + ("   <-- схоже на телевізор" if is_tv else ""))
+    print()
+    if likely:
+        print("Схоже на телевізор:", ", ".join(likely))
+        print(f"Запуск пульта:  python3 remote.py --ip {likely[0]}")
+    elif len(seen) <= 1:
+        print("Комп'ютер майже нікого не бачить у мережі. Причина — заборона доступу до\n"
+              "локальної мережі для Термінала в macOS, гостьовий Wi-Fi або ізоляція\n"
+              "пристроїв на роутері.")
+    else:
+        print("Жоден пристрій не схожий на Samsung TV: телевізор не в цій мережі, вимкнений\n"
+              "або не дозволяє керування з мережі.")
 
 
 def diagnose():
@@ -613,7 +721,12 @@ def main():
     ap.add_argument("--port", type=int, default=8080, help="порт вебсторінки пульта")
     ap.add_argument("--check", action="store_true",
                     help="лише перевірити мережу й показати, що знайдено")
+    ap.add_argument("--devices", action="store_true",
+                    help="показати всі пристрої в мережі та знайти серед них телевізор")
     args = ap.parse_args()
+    if args.devices:
+        list_devices()
+        return
     if args.check:
         diagnose()
         return
