@@ -16,7 +16,9 @@ import socket
 import ssl
 import struct
 import threading
+import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlparse
 
@@ -40,22 +42,36 @@ def save_config(cfg):
 
 
 # ------------------------------------------------------------ пошук телевізора
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def tv_info(ip, timeout=2.0):
     """Повертає опис телевізора (назва, MAC) або None, якщо за адресою не Samsung TV."""
     try:
-        with urllib.request.urlopen(f"http://{ip}:8001/api/v2/", timeout=timeout) as r:
+        with _OPENER.open(f"http://{ip}:8001/api/v2/", timeout=timeout) as r:
             return json.load(r).get("device", {})
     except (OSError, ValueError):
         return None
 
 
-def discover(timeout=3.0):
-    """Шукає телевізори Samsung у локальній мережі через SSDP."""
+def lan_ip():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("192.168.255.255", 9))
+        return s.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        s.close()
+
+
+def ssdp_search(timeout=2.0):
+    """IP-адреси пристроїв Samsung, що відгукнулися на SSDP-запит."""
     msg = (
         "M-SEARCH * HTTP/1.1\r\n"
         "HOST: 239.255.255.250:1900\r\n"
         'MAN: "ssdp:discover"\r\n'
-        "MX: 2\r\n"
+        "MX: 1\r\n"
         "ST: urn:samsung.com:device:RemoteControlReceiver:1\r\n\r\n"
     ).encode()
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -72,11 +88,33 @@ def discover(timeout=3.0):
         pass
     finally:
         sock.close()
-    found = []
-    for ip in ips:
-        info = tv_info(ip)
-        if info is not None:
-            found.append({"ip": ip, "name": info.get("name", "Samsung TV")})
+    return ips
+
+
+def probe(ips, timeout):
+    """Перевіряє адреси паралельно, повертає знайдені телевізори."""
+    def check(ip):
+        info = tv_info(ip, timeout)
+        return None if info is None else {"ip": ip, "name": info.get("name", "Samsung TV")}
+    if not ips:
+        return []
+    with ThreadPoolExecutor(max_workers=64) as pool:
+        return [tv for tv in pool.map(check, ips) if tv]
+
+
+def scan_subnet(prefix, skip=None):
+    """Перебирає всі адреси prefix.1–254 (коли SSDP у мережі не працює)."""
+    ips = [f"{prefix}.{i}" for i in range(1, 255)]
+    return probe([ip for ip in ips if ip != skip], timeout=0.7)
+
+
+def discover():
+    """Шукає телевізори Samsung у локальній мережі."""
+    found = probe(ssdp_search(), timeout=2.0)
+    if not found:
+        me = lan_ip()
+        if not me.startswith("127."):
+            found = scan_subnet(me.rsplit(".", 1)[0], skip=me)
     return found
 
 
@@ -188,19 +226,60 @@ class SamsungTV:
         self.cfg = cfg
         self.ws = None
         self.lock = threading.Lock()
+        self.last_search = 0.0
 
     @property
     def ip(self):
         return self.cfg.get("ip")
 
-    def set_ip(self, ip):
+    def set_ip(self, ip, name=None):
         with self.lock:
-            self._drop()
-            if ip != self.cfg.get("ip"):
-                self.cfg.pop("token", None)
-                self.cfg.pop("mac", None)
-            self.cfg["ip"] = ip
-            save_config(self.cfg)
+            self._set_ip(ip, name)
+
+    def _set_ip(self, ip, name=None):
+        self._drop()
+        if ip != self.cfg.get("ip"):
+            for k in ("token", "mac", "name"):
+                self.cfg.pop(k, None)
+        self.cfg["ip"] = ip
+        if name:
+            self.cfg["name"] = name
+        save_config(self.cfg)
+
+    def _connect_auto(self):
+        """Під'єднується до збереженого ТВ; якщо його немає — шукає в мережі."""
+        err = None
+        if self.ip:
+            try:
+                return self._connect()
+            except PermissionError:
+                raise
+            except OSError as e:
+                err = e
+        if time.time() - self.last_search > 20:
+            tvs = discover()
+            self.last_search = time.time()
+            if tvs and tvs[0]["ip"] != self.ip:
+                self._set_ip(tvs[0]["ip"], tvs[0]["name"])
+                return self._connect()
+            if not tvs and not self.ip:
+                err = None
+        raise err or ConnectionError(
+            "Телевізор у мережі не знайдено. Перевір, що він увімкнений "
+            "і в тому самому Wi-Fi."
+        )
+
+    def connect(self):
+        """Гарантує з'єднання; повертає опис під'єднаного телевізора."""
+        with self.lock:
+            if self.ws is not None:
+                try:
+                    self.ws.drain()
+                except OSError:
+                    self._drop()
+            if self.ws is None:
+                self._connect_auto()
+            return {"ip": self.ip, "name": self.cfg.get("name", "Samsung TV")}
 
     def _drop(self):
         if self.ws:
@@ -218,7 +297,7 @@ class SamsungTV:
             if tls and self.cfg.get("token"):
                 path += f"&token={quote(str(self.cfg['token']))}"
             try:
-                ws = WebSocket(self.ip, port, path, tls)
+                ws = WebSocket(self.ip, port, path, tls, timeout=3)
                 # До 30 с чекаємо, поки на екрані ТВ натиснуть «Дозволити»
                 while True:
                     msg = json.loads(ws.recv(30))
@@ -246,10 +325,12 @@ class SamsungTV:
         raise ConnectionError(f"Не вдалося під'єднатися до {self.ip}: {last}")
 
     def _remember_mac(self):
-        if not self.cfg.get("mac"):
+        if not (self.cfg.get("mac") and self.cfg.get("name")):
             info = tv_info(self.ip) or {}
             if info.get("wifiMac"):
                 self.cfg["mac"] = info["wifiMac"]
+            if info.get("name"):
+                self.cfg["name"] = info["name"]
 
     def send_key(self, key):
         payload = json.dumps({
@@ -262,10 +343,12 @@ class SamsungTV:
             },
         })
         with self.lock:
-            for attempt in (1, 2):
+            # повторюємо лише коли обірвалося старе з'єднання
+            attempts = 2 if self.ws is not None else 1
+            for attempt in range(1, attempts + 1):
                 try:
                     if self.ws is None:
-                        self._connect()
+                        self._connect_auto()
                     self.ws.drain()
                     self.ws.send(payload)
                     return
@@ -274,7 +357,7 @@ class SamsungTV:
                     raise
                 except OSError:
                     self._drop()
-                    if attempt == 2:
+                    if attempt == attempts:
                         # Телевізор вимкнений: пробуємо розбудити через Wake-on-LAN
                         if key == "KEY_POWER" and self.cfg.get("mac"):
                             wake_on_lan(self.cfg["mac"])
@@ -365,15 +448,19 @@ async function press(k){
  try{await api('/key?k='+k);show('')}catch(e){show(e.message,true)}
  finally{clearTimeout(t);busy=false}}
 document.addEventListener('click',e=>{const k=e.target.dataset&&e.target.dataset.k;if(k)press(k)});
+async function link(){
+ show('Шукаю телевізор і під\'єднуюся… якщо на ТВ з\'явився запит — натисни «Дозволити»');
+ try{const j=await api('/connect');document.getElementById('ip').value=j.ip;
+ show('Під\'єднано: '+j.name+' ('+j.ip+')')}catch(e){show(e.message,true)}}
 async function saveIp(){
  try{await api('/ip?ip='+encodeURIComponent(document.getElementById('ip').value.trim()));
- show('IP збережено')}catch(e){show(e.message,true)}}
+ await link()}catch(e){show(e.message,true)}}
 async function find(){
  show('Шукаю телевізор…');
  try{const j=await api('/discover');
  if(!j.tvs.length){show('Телевізор не знайдено. Перевір, що він увімкнений і в тій самій мережі, або введи IP вручну.',true);return}
- document.getElementById('ip').value=j.tvs[0].ip;await saveIp();
- show('Знайдено: '+j.tvs[0].name+' ('+j.tvs[0].ip+')')}catch(e){show(e.message,true)}}
+ document.getElementById('ip').value=j.tvs[0].ip;await saveIp()}catch(e){show(e.message,true)}}
+link();
 </script></body></html>
 """
 
@@ -422,6 +509,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(400, {"error": "Невірний IP, приклад: 192.168.1.50"})
                 self.tv.set_ip(ip)
                 return self._json(200, {"ok": True})
+            if url.path == "/connect":
+                return self._json(200, self.tv.connect())
             if url.path == "/discover":
                 return self._json(200, {"tvs": discover()})
             self._json(404, {"error": "Не знайдено"})
@@ -429,17 +518,6 @@ class Handler(BaseHTTPRequestHandler):
             self._json(502, {"error": str(e)})
         except OSError as e:
             self._json(502, {"error": f"Немає зв'язку з телевізором: {e}"})
-
-
-def lan_ip():
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        s.connect(("192.168.255.255", 9))
-        return s.getsockname()[0]
-    except OSError:
-        return "127.0.0.1"
-    finally:
-        s.close()
 
 
 def main():
@@ -452,14 +530,16 @@ def main():
     tv = SamsungTV(cfg)
     if args.ip:
         tv.set_ip(args.ip)
-    elif not tv.ip:
-        print("Шукаю телевізор Samsung у мережі…")
-        tvs = discover()
-        if tvs:
-            print(f"Знайдено: {tvs[0]['name']} ({tvs[0]['ip']})")
-            tv.set_ip(tvs[0]["ip"])
-        else:
-            print("Не знайдено — введи IP телевізора на сторінці пульта.")
+
+    def auto_connect():
+        print("Шукаю телевізор Samsung і під'єднуюся…")
+        try:
+            info = tv.connect()
+            print(f"Під'єднано: {info['name']} ({info['ip']})")
+        except OSError as e:
+            print(f"Поки не під'єднано: {e}")
+
+    threading.Thread(target=auto_connect, daemon=True).start()
 
     Handler.tv = tv
     server = ThreadingHTTPServer(("0.0.0.0", args.port), Handler)
