@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{% block title %}MeetPoint{% endblock %} · GIS-Point</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css">
+{% block head %}{% endblock %}
+</head>
+<body>
+<div class="layout">
+  <nav class="side">
+    <div class="brand"><span class="dot"></span><div>MeetPoint<small>GIS-POINT · MEETING OS</small></div></div>
+    <a href="/" class="{{ 'on' if nav=='home' }}"><span class="ic">◎</span>Огляд</a>
+    <a href="/meetings" class="{{ 'on' if nav=='meetings' }}"><span class="ic">▤</span>Зустрічі</a>
+    <a href="/actions" class="{{ 'on' if nav=='actions' }}"><span class="ic">✓</span>Задачі</a>
+    <a href="/sales" class="{{ 'on' if nav=='sales' }}"><span class="ic">◆</span>Продажі</a>
+    <a href="/hiring" class="{{ 'on' if nav=='hiring' }}"><span class="ic">☺</span>Найм</a>
+    <a href="/ask" class="{{ 'on' if nav=='ask' }}"><span class="ic">✦</span>Запитати AI</a>
+    <div class="sep"></div>
+    <a href="/new" class="{{ 'on' if nav=='new' }}"><span class="ic">＋</span>Додати запис</a>
+    <a href="/settings" class="{{ 'on' if nav=='settings' }}"><span class="ic">⚙</span>Налаштування</a>
+    <div class="foot">Записи: tldv · Аналіз: Claude<br>CRM: Odoo</div>
+  </nav>
+  <main>
+    {% if flash %}<div class="flash">{{ flash }}</div>{% endif %}
+    {% if flash_err %}<div class="flash err">{{ flash_err }}</div>{% endif %}
+    {% block content %}{% endblock %}
+  </main>
+</div>
+</body>
+</html>

@@ -1,0 +1,9 @@
+{% macro tchip(t) %}<span class="chip t t-{{ t }}">{{ TYPES.get(t, t) }}</span>{% endmacro %}
+{% macro status(m) %}
+  {% if m.status == 'analyzed' %}<span class="chip ok">Проаналізовано</span>
+  {% elif m.status == 'analyzing' %}<span class="chip warn"><span class="spinner"></span> Аналіз…</span>
+  {% elif m.status == 'error' %}<span class="chip bad" title="{{ m.error }}">Помилка</span>
+  {% else %}<span class="chip">Новий</span>{% endif %}
+{% endmacro %}
+{% macro score(n) %}<span class="score {{ 'low' if n < 5 else ('mid' if n < 7 else '') }}">{{ n }}</span>{% endmacro %}
+{% macro list(items, empty='—') %}{% if items %}<ul class="dots">{% for i in items %}<li>{{ i }}</li>{% endfor %}</ul>{% else %}<span class="muted">{{ empty }}</span>{% endif %}{% endmacro %}

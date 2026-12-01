@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Найм{% endblock %}
+{% block content %}
+<div class="head"><div><h1>Найм</h1><p class="sub">Структуровані оцінки кандидатів з доказами з розмови — порівнюйте людей, а не враження.</p></div></div>
+<div class="grid g2">
+{% for m in meetings %}{% set iv = m.analysis.interview if m.analysis else None %}
+<div class="card">
+  <div class="row" style="justify-content:space-between"><a href="/meetings/{{ m.id }}"><b>{{ iv.candidate if iv and iv.candidate else m.name }}</b></a>
+  {% if iv %}<span class="chip {{ 'ok' if iv.recommendation in ['hire','strong_hire'] else ('warn' if iv.recommendation=='maybe' else 'bad') }}">{{ REC[iv.recommendation] }}</span>{% endif %}</div>
+  <p class="tiny muted">{{ iv.role if iv and iv.role else '' }} · {{ m.happened_at|dt }}</p>
+  {% if iv %}{% for c in iv.competencies %}<div class="bar"><span class="lbl small">{{ c.name }}</span><div class="trk"><div class="fill" style="width:{{ c.score * 20 }}%"></div></div><span class="num">{{ c.score }}/5</span></div>{% endfor %}
+  {% else %}<form method="post" action="/meetings/{{ m.id }}/analyze"><button class="btn sm">✦ Оцінити кандидата</button></form>{% endif %}
+</div>
+{% else %}<div class="card muted">Співбесід ще немає.</div>{% endfor %}
+</div>
+{% endblock %}

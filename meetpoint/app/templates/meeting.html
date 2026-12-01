@@ -1,0 +1,95 @@
+{% extends "base.html" %}{% from "_macros.html" import tchip, status, score, list %}
+{% block title %}{{ m.name }}{% endblock %}
+{% block head %}{% if m.status == 'analyzing' %}<meta http-equiv="refresh" content="5">{% endif %}{% endblock %}
+{% block content %}
+<p class="small"><a href="/meetings">← Усі зустрічі</a></p>
+<div class="head">
+  <div>
+    <h1>{{ a.title if a and a.title else m.name }}</h1>
+    <p class="sub">{{ tchip(m.mtype) }} &nbsp;{{ m.happened_at|dt }} · {{ m.duration_sec|dur }}{% if m.organizer %} · організатор {{ m.organizer }}{% endif %}
+      {% if m.url %} · <a href="{{ m.url }}" target="_blank" rel="noopener">запис у tldv ↗</a>{% endif %}</p>
+  </div>
+  <div class="row">
+    {{ status(m) }}
+    <form method="post" action="/meetings/{{ m.id }}/analyze"><button class="btn primary" {{ 'disabled' if m.status=='analyzing' }}>✦ {{ 'Переаналізувати' if a else 'Аналізувати' }}</button></form>
+    {% if a and a.sales %}<a class="btn" href="/meetings/{{ m.id }}/odoo">{{ '✓ Лід #' ~ m.odoo_lead_id if m.odoo_lead_id else '→ В Odoo' }}</a>{% endif %}
+  </div>
+</div>
+{% if m.status == 'error' %}<div class="flash err">{{ m.error }}</div>{% endif %}
+
+{% if not a %}
+<div class="card empty"><div class="big">✦</div><h2>Ще не проаналізовано</h2>
+<p class="muted">Claude зробить підсумок, рішення, задачі з власниками та спеціальний блок для типу «{{ TYPES[m.mtype] }}».</p></div>
+{% else %}
+<div class="grid g-main">
+  <div class="grid">
+    <div class="card"><h3>Підсумок</h3><p style="margin:0">{{ a.summary }}</p>
+      {% if a.key_points %}<h3 style="margin-top:16px">Ключове</h3>{{ list(a.key_points) }}{% endif %}</div>
+
+    {% if a.sales %}{% set s = a.sales %}
+    <div class="card"><div class="row" style="justify-content:space-between"><h2>◆ Кваліфікація угоди</h2>
+      <span><span class="chip {{ 'ok' if s.interest_level=='high' else ('warn' if s.interest_level=='medium' else 'bad') }}">Інтерес: {{ {'high':'високий','medium':'середній','low':'низький'}[s.interest_level] }}</span> <span class="chip">{{ s.suggested_stage }}</span></span></div>
+      <div class="grid g2">
+        <div><h3>Компанія</h3>{{ s.company or '—' }}<h3 style="margin-top:12px">Контакти</h3>{{ list(s.contacts) }}<h3 style="margin-top:12px">Що хочуть</h3>{{ s.use_case or '—' }}</div>
+        <div><h3>Бюджет</h3>{{ s.budget or '— не з’ясовано' }}<h3 style="margin-top:12px">Терміни</h3>{{ s.timeline or '— не з’ясовано' }}<h3 style="margin-top:12px">ЛПР</h3>{{ list(s.decision_makers, '— не з’ясовано') }}</div>
+      </div>
+      <div class="grid g3" style="margin-top:12px"><div><h3>Біль</h3>{{ list(s.pains) }}</div><div><h3>Заперечення</h3>{{ list(s.objections) }}</div><div><h3>Конкуренти</h3>{{ list(s.competitors) }}</div></div>
+      <h3 style="margin-top:12px">Наступний крок</h3>{% if s.next_step %}<b>{{ s.next_step }}</b>{% else %}<span class="chip bad">Не узгоджено — ризик втратити угоду</span>{% endif %}
+      <h3 style="margin-top:12px">Нотатка для CRM</h3><div class="transcript" style="max-height:none;margin:0">{{ s.crm_note }}</div>
+    </div>{% endif %}
+
+    {% if a.interview %}{% set iv = a.interview %}
+    <div class="card"><div class="row" style="justify-content:space-between"><h2>☺ Оцінка кандидата{% if iv.candidate %}: {{ iv.candidate }}{% endif %}</h2>
+      <span class="chip {{ 'ok' if iv.recommendation in ['hire','strong_hire'] else ('warn' if iv.recommendation=='maybe' else 'bad') }}">{{ REC[iv.recommendation] }}</span></div>
+      <p class="muted small">{{ iv.role or '' }}{% if iv.salary_expectations %} · очікування: {{ iv.salary_expectations }}{% endif %}</p>
+      {% for c in iv.competencies %}<div class="comp"><b>{{ c.name }}</b><div class="pips">{% for i in range(1,6) %}<span class="pip {{ 'on' if i <= c.score }}"></span>{% endfor %}</div><span class="tiny muted" style="grid-column:1/-1">{{ c.evidence }}</span></div>{% endfor %}
+      <div class="grid g3" style="margin-top:12px"><div><h3>Сильні сторони</h3>{{ list(iv.strengths) }}</div><div><h3>Сумніви</h3>{{ list(iv.concerns) }}</div><div><h3>Перевірити далі</h3>{{ list(iv.follow_up_questions) }}</div></div>
+      <h3 style="margin-top:12px">Культурний фіт</h3>{{ iv.culture_fit }}
+    </div>{% endif %}
+
+    {% if a.huddle %}{% set h = a.huddle %}
+    <div class="card"><div class="row" style="justify-content:space-between"><h2>Хадл: зробив / сьогодні / де застряг</h2>
+      {% if h.problem_solving_happened %}<span class="chip warn">Хадл перетворився на вирішення проблем</span>{% endif %}</div>
+      <table><thead><tr><th>Хто</th><th>Зробив</th><th>Сьогодні</th><th>Застряг</th></tr></thead><tbody>
+      {% for u in h.updates %}<tr><td><b>{{ u.person }}</b></td><td>{{ u.done }}</td><td>{{ u.today }}</td><td>{% if u.stuck %}<span class="chip bad">{{ u.stuck }}</span>{% else %}—{% endif %}</td></tr>{% endfor %}
+      </tbody></table>
+      {% if h.metric_of_the_day %}<p><b>Метрика дня:</b> {{ h.metric_of_the_day }}</p>{% endif %}
+    </div>{% endif %}
+
+    {% if a.one_on_one %}{% set o = a.one_on_one %}
+    <div class="card"><div class="row" style="justify-content:space-between"><h2>1:1 — домовленості</h2><span class="chip {{ 'ok' if o.morale=='high' else ('bad' if o.morale=='low' else '') }}">Настрій: {{ {'high':'високий','neutral':'нейтральний','low':'низький'}[o.morale] }}</span></div>
+      <div class="grid g2"><div><h3>Співробітник обіцяв</h3>{{ list(o.commitments) }}</div><div><h3>Керівник обіцяв</h3>{{ list(o.manager_commitments) }}</div>
+      <div><h3>Блокери</h3>{{ list(o.blockers) }}</div><div><h3>KPI</h3>{{ list(o.kpis_discussed) }}</div></div>
+      <h3 style="margin-top:12px">Порада на наступний 1:1</h3>{{ o.coaching_notes }}
+    </div>{% endif %}
+
+    <div class="card grid g2"><div><h3>Рішення</h3>{{ list(a.decisions, 'Рішень не зафіксовано') }}</div><div><h3>Ризики</h3>{{ list(a.risks) }}</div>
+      <div><h3>Відкриті питання</h3>{{ list(a.open_questions) }}</div></div>
+  </div>
+
+  <div class="grid" style="align-content:start">
+    <div class="card"><h3>Якість наради</h3>
+      <div class="row">{{ score(a.effectiveness_score) }}<div class="small">{% if a.could_be_async %}<span class="chip warn">Могла бути апдейтом у чаті</span>{% else %}<span class="chip ok">Нарада виправдана</span>{% endif %}<div class="muted tiny" style="margin-top:4px">{{ a.async_reason }}</div></div></div>
+      <p class="tiny muted" style="margin:10px 0 0">Зона Scaling Up: <b>{{ {'people':'Люди','strategy':'Стратегія','execution':'Виконання','cash':'Гроші','mixed':'Змішана'}[a.scaling_up_zone] }}</b></p>
+    </div>
+    <div class="card"><h3>Задачі ({{ actions|length }})</h3>
+      <ul class="clean">{% for t in actions %}<li class="row" style="flex-wrap:nowrap;align-items:flex-start">
+        <form method="post" action="/actions/{{ t.id }}/toggle"><input type="hidden" name="next" value="/meetings/{{ m.id }}"><button class="btn sm ghost" title="Позначити">{{ '☑' if t.status=='done' else '☐' }}</button></form>
+        <div style="flex:1 1 auto"><span style="{{ 'text-decoration:line-through;opacity:.6' if t.status=='done' }}">{{ t.text }}</span><div class="tiny muted">{{ t.owner or 'без власника' }}{% if t.due %} · до {{ t.due }}{% endif %}</div></div></li>
+      {% else %}<li class="muted small">Задач не прозвучало</li>{% endfor %}</ul>
+    </div>
+    <div class="card"><h3>Учасники</h3><ul class="clean small">{% for p in m.participants %}<li>{{ p.name }} <span class="tiny muted">{{ p.email }}</span></li>{% endfor %}</ul></div>
+  </div>
+</div>
+{% endif %}
+
+<div class="grid g2" style="margin-top:16px">
+  <div class="card"><details><summary>Транскрипт ({{ (m.transcript or '')|length }} символів)</summary>
+    <form method="post" action="/meetings/{{ m.id }}/transcript"><textarea name="transcript" class="transcript" style="min-height:260px">{{ m.transcript or '' }}</textarea>
+    <button class="btn sm" style="margin-top:8px">Зберегти транскрипт</button></form></details></div>
+  <div class="card"><h3>Керування</h3>
+    <form method="post" action="/meetings/{{ m.id }}/type" class="row"><select name="mtype" style="width:auto">{% for k, v in TYPES.items() %}<option value="{{ k }}" {{ 'selected' if m.mtype==k }}>{{ v }}</option>{% endfor %}</select><button class="btn sm">Змінити тип</button></form>
+    <form method="post" action="/meetings/{{ m.id }}/delete" onsubmit="return confirm('Видалити зустріч з MeetPoint?')" style="margin-top:12px"><button class="btn sm danger">Видалити з MeetPoint</button></form>
+  </div>
+</div>
+{% endblock %}
