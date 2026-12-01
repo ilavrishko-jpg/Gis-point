@@ -4,15 +4,20 @@
 <h1>Налаштування</h1><p class="sub">Ключі задаються у файлі <code>.env</code> на сервері (див. <code>.env.example</code>) — не в браузері.</p>
 <div class="grid g2">
   <div class="card"><h2>Підключення</h2><ul class="clean">
-    <li class="row" style="justify-content:space-between"><span><b>tldv</b> — джерело записів</span><span class="chip {{ 'ok' if settings.tldv_key else 'bad' }}">{{ 'підключено' if settings.tldv_key else 'немає TLDV_API_KEY' }}</span></li>
+    <li class="row" style="justify-content:space-between"><span><b>Сховище записів</b></span><span class="chip ok">{{ 'S3: ' ~ settings.s3.bucket if settings.storage_backend=='s3' else 'локальна тека ' ~ settings.media_dir }}</span></li>
+    <li class="row" style="justify-content:space-between"><span><b>Транскрибування</b></span><span class="chip ok">{{ 'Whisper локально (' ~ settings.whisper_model ~ '), безкоштовно' if settings.transcriber=='local' else settings.transcriber ~ ' API' }}</span></li>
+    <li class="row" style="justify-content:space-between"><span><b>Відео</b></span><span class="chip">{{ (settings.video_height ~ 'p') if settings.keep_video else 'не зберігається (лише аудіо)' }}</span></li>
+    <li class="row" style="justify-content:space-between"><span><b>tldv</b> — імпорт старих записів (необов'язково)</span><span class="chip {{ 'ok' if settings.tldv_key else 'bad' }}">{{ 'підключено' if settings.tldv_key else 'немає TLDV_API_KEY' }}</span></li>
     <li class="row" style="justify-content:space-between"><span><b>Claude</b> — аналіз ({{ settings.model }})</span><span class="chip {{ 'ok' if settings.anthropic_key else 'bad' }}">{{ 'підключено' if settings.anthropic_key else 'немає ANTHROPIC_API_KEY' }}</span></li>
     <li class="row" style="justify-content:space-between"><span><b>Odoo</b> — CRM</span><span class="chip {{ 'ok' if settings.odoo_ready else 'warn' }}">{{ 'підключено' if settings.odoo_ready else 'не налаштовано' }}</span></li>
     <li class="row" style="justify-content:space-between"><span><b>Доступ</b> — пароль</span><span class="chip {{ 'ok' if settings.app_password else 'warn' }}">{{ 'увімкнено' if settings.app_password else 'вимкнено (лише для локального запуску)' }}</span></li>
     <li class="row" style="justify-content:space-between"><span><b>Внутрішній домен</b></span><span class="chip">{{ settings.internal_domain }}</span></li>
   </ul></div>
-  <div class="card"><h2>Синхронізація з tldv</h2>
+  <div class="card"><h2>Перехід з tldv</h2>
+    <p class="small muted">Перед відключенням ліцензії: імпортуйте зустрічі й скопіюйте транскрипти в MeetPoint — вони залишаться у вас назавжди.</p>
     <form method="post" action="/sync">
-      <label>Період</label><select name="days">{% for d in [3,7,14,30,90] %}<option value="{{ d }}" {{ 'selected' if d==14 }}>Останні {{ d }} днів</option>{% endfor %}</select>
+      <label>Період</label><select name="days">{% for d in [3,7,14,30,90,365,1095] %}<option value="{{ d }}" {{ 'selected' if d==14 }}>Останні {{ d }} днів</option>{% endfor %}</select>
+      <label class="row" style="font-weight:500"><input type="checkbox" name="archive" value="1" style="width:auto"> Скопіювати транскрипти в MeetPoint (архів)</label>
       <label class="row" style="font-weight:500"><input type="checkbox" name="auto_analyze" value="1" style="width:auto"> Одразу аналізувати нові зустрічі (витрачає токени Claude)</label>
       <button class="btn primary" style="margin-top:10px" {{ 'disabled' if not settings.tldv_key }}>⟳ Синхронізувати</button>
     </form>

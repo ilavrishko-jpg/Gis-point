@@ -18,9 +18,10 @@
     <a href="/hiring" class="{{ 'on' if nav=='hiring' }}"><span class="ic">☺</span>Найм</a>
     <a href="/ask" class="{{ 'on' if nav=='ask' }}"><span class="ic">✦</span>Запитати AI</a>
     <div class="sep"></div>
-    <a href="/new" class="{{ 'on' if nav=='new' }}"><span class="ic">＋</span>Додати запис</a>
+    <a href="/record" class="{{ 'on' if nav=='record' }}"><span class="ic" style="color:#ff6b5e">●</span>Записати зустріч</a>
+    <a href="/new" class="{{ 'on' if nav=='new' }}"><span class="ic">＋</span>Завантажити файл</a>
     <a href="/settings" class="{{ 'on' if nav=='settings' }}"><span class="ic">⚙</span>Налаштування</a>
-    <div class="foot">Записи: tldv · Аналіз: Claude<br>CRM: Odoo</div>
+    <div class="foot">Запис і зберігання: свої · Аналіз: Claude<br>CRM: Odoo</div>
   </nav>
   <main>
     {% if flash %}<div class="flash">{{ flash }}</div>{% endif %}

@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS meetings (
     mtype TEXT NOT NULL,
     transcript TEXT,
     analysis TEXT,                     -- JSON (Analysis model)
-    status TEXT DEFAULT 'new',         -- new | analyzing | analyzed | error
+    status TEXT DEFAULT 'new',         -- recording | processing | new | analyzing | analyzed | error
     error TEXT,
     odoo_lead_id INTEGER,
     created_at TEXT NOT NULL
@@ -60,9 +60,18 @@ def session(path: str | None = None):
         conn.close()
 
 
+MIGRATIONS = {  # columns added after the first release; applied idempotently
+    "audio_key": "TEXT", "video_key": "TEXT", "media_bytes": "INTEGER DEFAULT 0",
+}
+
+
 def init(path: str | None = None) -> None:
     with session(path) as c:
         c.executescript(SCHEMA)
+        have = {r["name"] for r in c.execute("PRAGMA table_info(meetings)")}
+        for col, typ in MIGRATIONS.items():
+            if col not in have:
+                c.execute(f"ALTER TABLE meetings ADD COLUMN {col} {typ}")
 
 
 def row_to_meeting(r: sqlite3.Row) -> dict:

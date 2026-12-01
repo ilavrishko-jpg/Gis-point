@@ -60,4 +60,53 @@ class Settings:
         return os.getenv("APP_PASSWORD", "")
 
 
+    # ---------- recording / media ----------
+    @property
+    def media_dir(self) -> str:
+        return os.getenv("MEDIA_DIR", "media")
+
+    @property
+    def keep_video(self) -> bool:
+        return os.getenv("KEEP_VIDEO", "true").lower() in ("1", "true", "yes")
+
+    @property
+    def video_height(self) -> int:
+        return int(os.getenv("VIDEO_HEIGHT", "480"))
+
+    @property
+    def storage_backend(self) -> str:
+        return os.getenv("STORAGE_BACKEND", "local").lower()  # local | s3
+
+    @property
+    def s3(self) -> dict:
+        return {
+            "endpoint": os.getenv("S3_ENDPOINT", ""),  # R2: https://<account>.r2.cloudflarestorage.com
+            "bucket": os.getenv("S3_BUCKET", ""),
+            "key": os.getenv("S3_ACCESS_KEY", ""),
+            "secret": os.getenv("S3_SECRET_KEY", ""),
+            "region": os.getenv("S3_REGION", "auto"),
+        }
+
+    # ---------- transcription ----------
+    @property
+    def transcriber(self) -> str:
+        return os.getenv("TRANSCRIBER", "local").lower()  # local | groq | openai
+
+    @property
+    def whisper_model(self) -> str:
+        return os.getenv("WHISPER_MODEL", "small")
+
+    @property
+    def transcribe_language(self) -> str | None:
+        return os.getenv("TRANSCRIBE_LANGUAGE") or None  # e.g. uk; empty = auto-detect
+
+    @property
+    def groq_key(self) -> str:
+        return os.getenv("GROQ_API_KEY", "")
+
+    @property
+    def openai_key(self) -> str:
+        return os.getenv("OPENAI_API_KEY", "")
+
+
 settings = Settings()

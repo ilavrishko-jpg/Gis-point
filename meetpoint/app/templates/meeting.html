@@ -1,6 +1,18 @@
 {% extends "base.html" %}{% from "_macros.html" import tchip, status, score, list %}
-{% block title %}{{ m.name }}{% endblock %}
-{% block head %}{% if m.status == 'analyzing' %}<meta http-equiv="refresh" content="5">{% endif %}{% endblock %}
+{% block title %}{{ m.name }}{% if vurl or aurl %}<script>
+(function(){const tv=document.getElementById('tview'),pl=document.getElementById('player');if(!tv||!pl)return;
+const esc=s=>s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+tv.innerHTML=esc(tv.textContent).replace(/\[(\d\d):(\d\d):(\d\d)\]/g,(m,h,mi,s)=>`<a href="#" data-t="${+h*3600+ +mi*60+ +s}">${m}</a>`);
+tv.addEventListener('click',e=>{const t=e.target.dataset.t;if(t){e.preventDefault();pl.currentTime=+t;pl.play();}});})();
+</script>{% endif %}
+{% endblock %}
+{% block head %}{% if m.status in ['analyzing', 'processing'] %}<meta http-equiv="refresh" content="6">{% endif %}{% if vurl or aurl %}<script>
+(function(){const tv=document.getElementById('tview'),pl=document.getElementById('player');if(!tv||!pl)return;
+const esc=s=>s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+tv.innerHTML=esc(tv.textContent).replace(/\[(\d\d):(\d\d):(\d\d)\]/g,(m,h,mi,s)=>`<a href="#" data-t="${+h*3600+ +mi*60+ +s}">${m}</a>`);
+tv.addEventListener('click',e=>{const t=e.target.dataset.t;if(t){e.preventDefault();pl.currentTime=+t;pl.play();}});})();
+</script>{% endif %}
+{% endblock %}
 {% block content %}
 <p class="small"><a href="/meetings">← Усі зустрічі</a></p>
 <div class="head">
@@ -16,6 +28,14 @@
   </div>
 </div>
 {% if m.status == 'error' %}<div class="flash err">{{ m.error }}</div>{% endif %}
+{% set vurl = media_url(m.video_key) %}{% set aurl = media_url(m.audio_key) %}
+{% if vurl or aurl %}
+<div class="card" style="margin-bottom:16px">
+  {% if vurl %}<video id="player" src="{{ vurl }}" controls preload="metadata" style="width:100%;max-height:420px;border-radius:10px;background:#000"></video>
+  {% else %}<audio id="player" src="{{ aurl }}" controls preload="metadata" style="width:100%"></audio>{% endif %}
+  <div class="row tiny muted" style="margin-top:6px;justify-content:space-between"><span>Запис у вашому сховищі ({{ settings.storage_backend }}) · {{ m.media_bytes|size }}</span>
+  {% if aurl %}<a href="{{ aurl }}" download>Завантажити аудіо</a>{% endif %}</div>
+</div>{% endif %}
 
 {% if not a %}
 <div class="card empty"><div class="big">✦</div><h2>Ще не проаналізовано</h2>
@@ -83,13 +103,23 @@
 </div>
 {% endif %}
 
-<div class="grid g2" style="margin-top:16px">
-  <div class="card"><details><summary>Транскрипт ({{ (m.transcript or '')|length }} символів)</summary>
+<div class="grid g-main" style="margin-top:16px">
+  <div class="card"><details {{ 'open' if (vurl or aurl) and not a }}><summary>Транскрипт ({{ (m.transcript or '')|length }} символів)</summary>
+    {% if vurl or aurl %}<div class="transcript" id="tview">{{ m.transcript or '' }}</div>
+    <p class="tiny muted">Клікніть на час [00:12:03], щоб перейти до цього місця запису.</p>{% endif %}
+    {% if vurl or aurl %}<details><summary class="small">Редагувати транскрипт</summary>{% endif %}
     <form method="post" action="/meetings/{{ m.id }}/transcript"><textarea name="transcript" class="transcript" style="min-height:260px">{{ m.transcript or '' }}</textarea>
-    <button class="btn sm" style="margin-top:8px">Зберегти транскрипт</button></form></details></div>
+    <button class="btn sm" style="margin-top:8px">Зберегти транскрипт</button></form>
+    {% if vurl or aurl %}</details>{% endif %}</details></div>
   <div class="card"><h3>Керування</h3>
     <form method="post" action="/meetings/{{ m.id }}/type" class="row"><select name="mtype" style="width:auto">{% for k, v in TYPES.items() %}<option value="{{ k }}" {{ 'selected' if m.mtype==k }}>{{ v }}</option>{% endfor %}</select><button class="btn sm">Змінити тип</button></form>
     <form method="post" action="/meetings/{{ m.id }}/delete" onsubmit="return confirm('Видалити зустріч з MeetPoint?')" style="margin-top:12px"><button class="btn sm danger">Видалити з MeetPoint</button></form>
   </div>
 </div>
+{% if vurl or aurl %}<script>
+(function(){const tv=document.getElementById('tview'),pl=document.getElementById('player');if(!tv||!pl)return;
+const esc=s=>s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+tv.innerHTML=esc(tv.textContent).replace(/\[(\d\d):(\d\d):(\d\d)\]/g,(m,h,mi,s)=>`<a href="#" data-t="${+h*3600+ +mi*60+ +s}">${m}</a>`);
+tv.addEventListener('click',e=>{const t=e.target.dataset.t;if(t){e.preventDefault();pl.currentTime=+t;pl.play();}});})();
+</script>{% endif %}
 {% endblock %}

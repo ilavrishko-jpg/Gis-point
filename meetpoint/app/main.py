@@ -8,11 +8,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import BackgroundTasks, FastAPI, Form, Request, UploadFile
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import ai, db, metrics, odoo, seed, tldv
+from . import ai, db, metrics, odoo, pipeline, seed, storage, tldv
 from .classifier import TYPES, classify, external_domains
 from .config import settings
 
@@ -41,11 +41,28 @@ def _fmt_dt(s: str | None) -> str:
 
 
 def _fmt_dur(sec: int | None) -> str:
+    if 0 < (sec or 0) < 60:
+        return f"{sec} с"
     m = round((sec or 0) / 60)
     return f"{m // 60} год {m % 60} хв" if m >= 60 else f"{m} хв"
 
 
-templates.env.globals.update(TYPES=TYPES, STAGES=STAGES, REC=REC, settings=settings)
+def _media_url(key: str | None) -> str | None:
+    if not key:
+        return None
+    try:
+        return storage.url(key)
+    except storage.StorageError:
+        return None
+
+
+def _fmt_bytes(n: int | None) -> str:
+    n = n or 0
+    return f"{n / 1e9:.2f} ГБ" if n >= 1e9 else f"{n / 1e6:.1f} МБ"
+
+
+templates.env.globals.update(TYPES=TYPES, STAGES=STAGES, REC=REC, settings=settings, media_url=_media_url)
+templates.env.filters.update(size=_fmt_bytes)
 templates.env.filters.update(dt=_fmt_dt, dur=_fmt_dur)
 
 
@@ -152,8 +169,15 @@ def set_transcript(mid: str, transcript: str = Form(...)):
 @app.post("/meetings/{mid}/delete")
 def delete_meeting(mid: str):
     with db.session() as c:
+        m = db.get_meeting(c, mid)
         c.execute("DELETE FROM meetings WHERE id=?", (mid,))
-    return back("/meetings", msg="Зустріч видалено з MeetPoint (у tldv вона лишилась)")
+    if m:
+        for key in (m.get("audio_key"), m.get("video_key")):
+            try:
+                storage.delete(key)
+            except storage.StorageError:
+                pass
+    return back("/meetings", msg="Зустріч і її запис видалено з MeetPoint")
 
 
 @app.get("/meetings/{mid}/odoo", response_class=HTMLResponse)
@@ -184,12 +208,16 @@ def new_form(request: Request):
     return render(request, "new.html", nav="new")
 
 
+MEDIA_EXT = (".mp4", ".webm", ".mkv", ".mov", ".m4a", ".mp3", ".wav", ".ogg", ".opus", ".aac", ".flac")
+
+
 @app.post("/new")
-async def new_meeting(name: str = Form(...), happened_at: str = Form(""), duration_min: int = Form(30),
-                      participants: str = Form(""), transcript: str = Form(""), file: UploadFile | None = None,
-                      mtype: str = Form("auto")):
+async def new_meeting(bg: BackgroundTasks, name: str = Form(...), happened_at: str = Form(""),
+                      duration_min: int = Form(30), participants: str = Form(""), transcript: str = Form(""),
+                      file: UploadFile | None = None, mtype: str = Form("auto")):
     text = transcript
-    if file and file.filename:
+    is_media = bool(file and file.filename and file.filename.lower().endswith(MEDIA_EXT))
+    if file and file.filename and not is_media:
         raw = (await file.read()).decode("utf-8", errors="replace")
         # strip WebVTT/SRT timing lines
         text = "\n".join(l for l in raw.splitlines()
@@ -205,11 +233,27 @@ async def new_meeting(name: str = Form(...), happened_at: str = Form(""), durati
          "transcript": text.strip()}
     with db.session() as c:
         db.upsert_meeting(c, m)
+    if is_media:
+        raw = pipeline.save_upload(file.file, m["id"])
+        bg.add_task(pipeline.process, m["id"], raw, False)
+        return back(f"/meetings/{m['id']}", msg="Файл завантажено: стискаємо, зберігаємо й транскрибуємо…")
     return back(f"/meetings/{m['id']}", msg="Зустріч додано. Натисніть «Аналізувати».")
 
 
+def archive_transcripts(ids: list[str]) -> None:
+    """Copy tldv transcripts into MeetPoint so they survive cancelling the tldv subscription."""
+    for mid in ids:
+        try:
+            text = tldv.fetch_transcript(mid)
+        except tldv.TldvError:
+            continue
+        with db.session() as c:
+            c.execute("UPDATE meetings SET transcript=? WHERE id=? AND (transcript IS NULL OR transcript='')",
+                      (text, mid))
+
+
 @app.post("/sync")
-def sync(bg: BackgroundTasks, days: int = Form(14), auto_analyze: str = Form("")):
+def sync(bg: BackgroundTasks, days: int = Form(14), auto_analyze: str = Form(""), archive: str = Form("")):
     try:
         items = tldv.fetch_meetings(days=days)
     except tldv.TldvError as e:
@@ -225,7 +269,10 @@ def sync(bg: BackgroundTasks, days: int = Form(14), auto_analyze: str = Form("")
     if auto_analyze:
         for mid in new_ids:
             bg.add_task(run_analysis, mid)
-    return back("/meetings", msg=f"Синхронізовано {len(items)} зустрічей з tldv, нових: {len(new_ids)}")
+    if archive:
+        bg.add_task(archive_transcripts, [m["id"] for m in items])
+    return back("/meetings", msg=f"Синхронізовано {len(items)} зустрічей з tldv, нових: {len(new_ids)}"
+                + (" · транскрипти копіюються у фоні" if archive else ""))
 
 
 @app.get("/actions", response_class=HTMLResponse)
@@ -298,6 +345,70 @@ def settings_page(request: Request):
 def load_demo():
     n = seed.load()
     return back("/", msg=f"Завантажено демо-зустрічей: {n}")
+
+
+# ---------- in-app recorder ----------
+@app.get("/record", response_class=HTMLResponse)
+def record_page(request: Request):
+    return render(request, "record.html", nav="record")
+
+
+@app.post("/api/recordings")
+def recording_start(name: str = Form(...), mtype: str = Form("auto"), participants: str = Form("")):
+    emails = re.findall(r"[\w.+-]+@[\w-]+\.[\w.-]+", participants)
+    m = {"id": f"rec:{uuid.uuid4().hex[:12]}", "source": "recorder", "name": name.strip() or "Запис зустрічі",
+         "happened_at": db.now_iso(), "duration_sec": 0, "organizer": settings.app_user,
+         "participants": [{"name": e.split("@")[0], "email": e} for e in emails],
+         "external_domains": external_domains(emails, settings.internal_domain),
+         "mtype": mtype if mtype in TYPES else classify(name, emails, settings.internal_domain), "transcript": ""}
+    with db.session() as c:
+        db.upsert_meeting(c, m)
+        db.set_status(c, m["id"], "recording")
+    pipeline.raw_path(m["id"]).write_bytes(b"")
+    return {"id": m["id"]}
+
+
+@app.post("/api/recordings/{mid}/chunk")
+async def recording_chunk(mid: str, request: Request, seq: int):
+    raw = pipeline.raw_path(mid)
+    seqf = raw.with_suffix(".seq")
+    if not raw.exists():
+        return JSONResponse({"error": "unknown recording"}, 404)
+    expected = int(seqf.read_text()) if seqf.exists() else 0
+    if seq < expected:  # retry of a chunk we already have
+        return {"ok": True, "next": expected}
+    if seq > expected:
+        return JSONResponse({"error": "gap", "next": expected}, 409)
+    body = await request.body()
+    with open(raw, "ab") as f:
+        f.write(body)
+    seqf.write_text(str(expected + 1))
+    return {"ok": True, "next": expected + 1}
+
+
+@app.post("/api/recordings/{mid}/finish")
+def recording_finish(mid: str, bg: BackgroundTasks, stereo: str = Form("1")):
+    raw = pipeline.raw_path(mid)
+    if not raw.exists() or raw.stat().st_size == 0:
+        with db.session() as c:
+            db.set_status(c, mid, "error", "Запис порожній")
+        return JSONResponse({"error": "empty"}, 400)
+    raw.with_suffix(".seq").unlink(missing_ok=True)
+    bg.add_task(pipeline.process, mid, str(raw), stereo == "1")
+    return {"ok": True, "url": f"/meetings/{mid}"}
+
+
+@app.get("/media/{key:path}")
+def media_file(key: str):
+    if settings.storage_backend != "local":
+        return Response(status_code=404)
+    try:
+        p = storage.local_path(key)
+    except storage.StorageError:
+        return Response(status_code=404)
+    if not p.is_file() or "_incoming" in p.parts:
+        return Response(status_code=404)
+    return FileResponse(p)
 
 
 @app.get("/healthz")
