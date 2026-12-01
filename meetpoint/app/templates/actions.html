@@ -1,0 +1,20 @@
+{% extends "base.html" %}{% from "_macros.html" import tchip %}
+{% block title %}Задачі{% endblock %}
+{% block content %}
+<div class="head"><div><h1>Задачі з усіх зустрічей</h1><p class="sub">Кожна домовленість — з власником і дедлайном. Нічого не губиться між нарадами.</p></div></div>
+<form class="filters" method="get">
+  {% for k, v in [('open','Відкриті'),('done','Виконані'),('all','Усі')] %}<a class="btn sm {{ 'primary' if status==k }}" href="/actions?status={{ k }}&owner={{ owner }}">{{ v }}</a>{% endfor %}
+  <input type="hidden" name="status" value="{{ status }}"><select name="owner" onchange="this.form.submit()" style="width:auto">
+    <option value="">Усі власники</option>{% for o in owners %}<option {{ 'selected' if owner==o }}>{{ o }}</option>{% endfor %}</select>
+</form>
+<div class="card" style="padding:4px 8px"><table>
+<thead><tr><th></th><th>Задача</th><th>Власник</th><th>Дедлайн</th><th>Зустріч</th></tr></thead><tbody>
+{% for a in actions %}{% set late = a.due and a.due < today and a.status=='open' %}
+<tr><td style="width:40px"><form method="post" action="/actions/{{ a.id }}/toggle"><input type="hidden" name="next" value="/actions?status={{ status }}&owner={{ owner }}"><button class="btn sm ghost">{{ '☑' if a.status=='done' else '☐' }}</button></form></td>
+<td style="{{ 'text-decoration:line-through;opacity:.6' if a.status=='done' }}"><b>{{ a.text }}</b></td>
+<td class="small">{{ a.owner or '—' }}</td>
+<td>{% if a.due %}<span class="chip {{ 'bad' if late else '' }}">{{ a.due }}</span>{% else %}<span class="muted small">—</span>{% endif %}</td>
+<td class="small"><a href="/meetings/{{ a.meeting_id }}">{{ a.meeting_name }}</a><div>{{ tchip(a.mtype) }}</div></td></tr>
+{% else %}<tr><td colspan="5" class="muted" style="text-align:center;padding:30px">Задач немає</td></tr>{% endfor %}
+</tbody></table></div>
+{% endblock %}

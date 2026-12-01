@@ -1,0 +1,137 @@
+{% extends "base.html" %}
+{% block title %}Записати зустріч{% endblock %}
+{% block content %}
+<h1>Записати зустріч</h1>
+<p class="sub">Без бота й без ліцензії: записує вкладку з Google Meet / Zoom / Teams і ваш мікрофон прямо з браузера (Chrome або Edge на комп'ютері).</p>
+<div class="grid g-main">
+  <div class="card">
+    <div id="setup">
+      <label>Назва</label><input id="name" placeholder="Напр.: GIS-Point x Компанія — знайомство">
+      <div class="grid g2"><div><label>Тип</label><select id="mtype"><option value="auto">Визначити автоматично</option>{% for k, v in TYPES.items() %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select></div>
+      <div><label>Учасники (email, необов'язково)</label><input id="participants" placeholder="client@company.com"></div></div>
+      <label class="row" style="font-weight:500"><input type="checkbox" id="withVideo" checked style="width:auto"> Зберігати відео (≈150 МБ/год). Без нього — лише аудіо (≈20 МБ/год)</label>
+      <label class="row" style="font-weight:500"><input type="checkbox" id="withMic" checked style="width:auto"> Записувати мій мікрофон (окремим каналом — у транскрипті буде «Я»)</label>
+      <button class="btn primary" id="start" style="margin-top:14px">● Почати запис</button>
+    </div>
+    <div id="live" hidden>
+      <div class="row" style="justify-content:space-between">
+        <div class="row"><span class="recdot"></span><b style="font-size:28px;font-variant-numeric:tabular-nums" id="timer">00:00:00</b></div>
+        <button class="btn danger" id="stop">■ Зупинити й обробити</button>
+      </div>
+      <div class="bar"><span class="lbl small">Мій мікрофон</span><div class="trk"><div class="fill" id="lvlMic" style="width:0%"></div></div></div>
+      <div class="bar"><span class="lbl small">Звук зустрічі</span><div class="trk"><div class="fill" id="lvlTab" style="width:0%;background:var(--t-sales)"></div></div></div>
+      <p class="small muted" id="upl">Завантажено: 0 МБ</p>
+    </div>
+    <div id="done" hidden><p><span class="spinner"></span> Завершуємо завантаження…</p></div>
+    <div class="flash err" id="err" hidden style="margin-top:12px"></div>
+  </div>
+  <div class="card small">
+    <h3>Як це працює</h3>
+    <ol style="padding-left:18px;margin:0">
+      <li>Натисніть «Почати запис» → оберіть <b>вкладку</b> із зустріччю.</li>
+      <li>Обов'язково увімкніть <b>«Поділитися аудіо вкладки»</b> у вікні вибору.</li>
+      <li>Дозвольте мікрофон. Краще в навушниках — тоді голоси не дублюються.</li>
+      <li>Після «Зупинити» запис стиснеться, збережеться у ваше сховище, транскрибується і проаналізується.</li>
+    </ol>
+    <h3 style="margin-top:14px">Згода на запис</h3>
+    <p class="muted" style="margin:0">Попередьте учасників на початку («Ми записуємо для нотаток, ок?»). Для клієнтів з ЄС це вимога GDPR.</p>
+  </div>
+</div>
+<style>.recdot{width:14px;height:14px;border-radius:50%;background:var(--bad);animation:pulse 1.2s infinite}@keyframes pulse{50%{opacity:.3}}</style>
+<script>
+const $ = id => document.getElementById(id);
+let rec, display, mic, ctx, recId, seq = 0, queue = [], uploading = false, uploaded = 0, t0, tick, stopping = false;
+
+function fail(msg) { $('err').textContent = msg; $('err').hidden = false; }
+function pickMime(video) {
+  const opts = video ? ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
+                     : ['audio/webm;codecs=opus', 'audio/webm'];
+  return opts.find(m => MediaRecorder.isTypeSupported(m)) || '';
+}
+function meter(src, el) {
+  const an = ctx.createAnalyser(); an.fftSize = 512; src.connect(an);
+  const buf = new Uint8Array(an.fftSize);
+  (function loop() {
+    if (!rec || rec.state === 'inactive') return;
+    an.getByteTimeDomainData(buf);
+    let peak = 0; for (const v of buf) peak = Math.max(peak, Math.abs(v - 128));
+    el.style.width = Math.min(100, peak / 128 * 160) + '%';
+    requestAnimationFrame(loop);
+  })();
+}
+async function pump() {
+  if (uploading) return; uploading = true;
+  while (queue.length) {
+    const blob = queue[0];
+    try {
+      const r = await fetch(`/api/recordings/${recId}/chunk?seq=${seq}`, {method: 'POST', body: blob});
+      if (r.status === 409) { seq = (await r.json()).next; continue; }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      queue.shift(); seq++; uploaded += blob.size;
+      $('upl').textContent = `Завантажено: ${(uploaded / 1e6).toFixed(1)} МБ` + (queue.length ? ` · у черзі ${queue.length}` : '');
+    } catch (e) {
+      $('upl').textContent = 'Немає зв\'язку — повторюю… (запис триває)';
+      await new Promise(r => setTimeout(r, 3000));
+    }
+  }
+  uploading = false;
+}
+$('start').onclick = async () => {
+  $('err').hidden = true;
+  const withVideo = $('withVideo').checked, withMic = $('withMic').checked;
+  try {
+    display = await navigator.mediaDevices.getDisplayMedia({
+      video: {frameRate: 15}, audio: {echoCancellation: false, noiseSuppression: false, autoGainControl: false},
+      preferCurrentTab: false, selfBrowserSurface: 'exclude', systemAudio: 'include'});
+  } catch (e) { return fail('Запис скасовано або браузер не дозволив захоплення екрана.'); }
+  if (!display.getAudioTracks().length) {
+    display.getTracks().forEach(t => t.stop());
+    return fail('Немає звуку вкладки. Оберіть саме вкладку й поставте галочку «Поділитися аудіо вкладки».');
+  }
+  if (withMic) {
+    try { mic = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true}}); }
+    catch (e) { display.getTracks().forEach(t => t.stop()); return fail('Немає доступу до мікрофона.'); }
+  }
+  ctx = new AudioContext();
+  const merger = ctx.createChannelMerger(2), dest = ctx.createMediaStreamDestination();
+  const tabSrc = ctx.createMediaStreamSource(new MediaStream(display.getAudioTracks()));
+  tabSrc.connect(merger, 0, 1);                 // right channel = meeting participants
+  meter(tabSrc, $('lvlTab'));
+  if (mic) { const micSrc = ctx.createMediaStreamSource(mic); micSrc.connect(merger, 0, 0); meter(micSrc, $('lvlMic')); }  // left = me
+  merger.connect(dest);
+  const tracks = [...dest.stream.getAudioTracks()];
+  if (withVideo) tracks.push(display.getVideoTracks()[0]);
+
+  const fd = new FormData();
+  fd.append('name', $('name').value || document.title); fd.append('mtype', $('mtype').value);
+  fd.append('participants', $('participants').value);
+  const r = await fetch('/api/recordings', {method: 'POST', body: fd});
+  if (!r.ok) { display.getTracks().forEach(t => t.stop()); return fail('Сервер не створив запис (HTTP ' + r.status + ')'); }
+  recId = (await r.json()).id;
+
+  rec = new MediaRecorder(new MediaStream(tracks), {mimeType: pickMime(withVideo), videoBitsPerSecond: 700000, audioBitsPerSecond: 96000});
+  rec.ondataavailable = e => { if (e.data.size) { queue.push(e.data); pump(); } };
+  rec.onstop = finish;
+  rec.start(10000);
+  display.getVideoTracks()[0].addEventListener('ended', stop);  // "Stop sharing" in the browser bar
+  t0 = Date.now();
+  tick = setInterval(() => { const s = Math.floor((Date.now() - t0) / 1000);
+    $('timer').textContent = [s / 3600, s % 3600 / 60, s % 60].map(v => String(Math.floor(v)).padStart(2, '0')).join(':'); }, 500);
+  $('setup').hidden = true; $('live').hidden = false;
+  window.onbeforeunload = () => 'Запис ще триває';
+};
+function stop() { if (rec && rec.state !== 'inactive' && !stopping) { stopping = true; rec.stop(); } }
+$('stop').onclick = stop;
+async function finish() {
+  clearInterval(tick);
+  [display, mic].forEach(s => s && s.getTracks().forEach(t => t.stop()));
+  $('live').hidden = true; $('done').hidden = false;
+  while (queue.length || uploading) { await pump(); await new Promise(r => setTimeout(r, 300)); }
+  const fd = new FormData(); fd.append('stereo', mic ? '1' : '0');
+  const r = await fetch(`/api/recordings/${recId}/finish`, {method: 'POST', body: fd});
+  window.onbeforeunload = null;
+  if (!r.ok) return fail('Не вдалося завершити запис (HTTP ' + r.status + ')');
+  location = (await r.json()).url + '?msg=' + encodeURIComponent('Запис збережено — стискаємо, транскрибуємо й аналізуємо…');
+}
+</script>
+{% endblock %}

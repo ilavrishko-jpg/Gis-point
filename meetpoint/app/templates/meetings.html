@@ -1,0 +1,27 @@
+{% extends "base.html" %}{% from "_macros.html" import tchip, status %}
+{% block title %}Зустрічі{% endblock %}
+{% block content %}
+<div class="head"><div><h1>Зустрічі</h1><p class="sub">{{ meetings|length }} записів</p></div>
+  <div class="row"><a class="btn" href="/new">＋ Додати запис</a>
+  {% if settings.tldv_key %}<form method="post" action="/sync" class="row"><input type="hidden" name="days" value="14"><button class="btn primary">⟳ Синхронізувати tldv</button></form>{% endif %}</div>
+</div>
+<form class="filters" method="get">
+  <input name="q" value="{{ q }}" placeholder="Пошук: назва, людина, зміст…">
+  <select name="type" onchange="this.form.submit()" style="width:auto"><option value="">Усі типи</option>{% for k, v in TYPES.items() %}<option value="{{ k }}" {{ 'selected' if ftype==k }}>{{ v }}</option>{% endfor %}</select>
+  <button class="btn">Знайти</button>
+</form>
+<div class="card" style="padding:4px 8px">
+<table>
+  <thead><tr><th>Зустріч</th><th>Тип</th><th>Коли</th><th>Тривалість</th><th>Статус</th></tr></thead>
+  <tbody>
+  {% for m in meetings %}
+  <tr class="click" onclick="location='/meetings/{{ m.id }}'">
+    <td><b>{{ m.analysis.title if m.analysis and m.analysis.title else m.name }}</b>
+      <div class="tiny muted">{{ m.name if m.analysis and m.analysis.title else '' }}{% if m.external_domains %} · {{ m.external_domains|join(', ') }}{% endif %}</div></td>
+    <td>{{ tchip(m.mtype) }}</td><td class="small">{{ m.happened_at|dt }}</td><td class="small">{{ m.duration_sec|dur }}</td><td>{{ status(m) }}</td>
+  </tr>
+  {% else %}<tr><td colspan="5" class="muted" style="text-align:center;padding:30px">Нічого не знайдено</td></tr>{% endfor %}
+  </tbody>
+</table>
+</div>
+{% endblock %}

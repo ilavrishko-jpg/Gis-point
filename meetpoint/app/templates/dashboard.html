@@ -1,0 +1,64 @@
+{% extends "base.html" %}{% from "_macros.html" import tchip, status %}
+{% block title %}Огляд{% endblock %}
+{% block content %}
+<div class="head">
+  <div><h1>Огляд</h1><p class="sub">Куди йде час керівництва і що з цього виходить — за останні {{ o.days }} днів</p></div>
+  <div class="row">
+    {% for d in [7,30,90] %}<a class="btn sm {{ 'primary' if o.days==d }}" href="/?days={{ d }}">{{ d }} дн</a>{% endfor %}
+  </div>
+</div>
+{% if empty %}
+<div class="card empty">
+  <div class="big">◎</div><h2>Тут поки порожньо</h2>
+  <p class="muted">Підключіть tldv у Налаштуваннях, додайте запис вручну або подивіться демо.</p>
+  <div class="row" style="justify-content:center">
+    <form method="post" action="/demo"><button class="btn primary">Завантажити демо</button></form>
+    <a class="btn" href="/settings">Підключити tldv</a><a class="btn" href="/new">Додати запис</a>
+  </div>
+</div>
+{% else %}
+<div class="grid g4">
+  <div class="card kpi"><div class="l">Зустрічей</div><div class="v">{{ o.meetings }}</div><div class="d">{{ o.hours }} год у нарадах</div></div>
+  <div class="card kpi {{ 'warn' if o.async_count }}"><div class="l">Могли бути апдейтом у чаті</div><div class="v">{{ o.async_count }}</div><div class="d">≈ {{ o.async_hours }} год можна повернути (тест Харніша)</div></div>
+  <div class="card kpi"><div class="l">Ефективність нарад</div><div class="v">{{ o.avg_effectiveness or '—' }}<span class="small muted">/10</span></div><div class="d">{{ o.analyzed }} з {{ o.meetings }} проаналізовано</div></div>
+  <div class="card kpi {{ 'bad' if o.overdue_count }}"><div class="l">Відкриті задачі</div><div class="v">{{ o.open_actions }}</div><div class="d">{{ o.overdue_count }} прострочено</div></div>
+</div>
+<div class="grid g-main" style="margin-top:16px">
+  <div class="card">
+    <h2>Години за типом зустрічі</h2>
+    {% set mx = (o.hours_by_type|map(attribute=2)|max) if o.hours_by_type else 1 %}
+    {% for label, key, h in o.hours_by_type %}
+      <div class="bar t-{{ key }}"><a class="lbl" href="/meetings?type={{ key }}">{{ label }}</a><div class="trk"><div class="fill" style="width:{{ (h / mx * 100)|round }}%;background:var(--c)"></div></div><div class="num">{{ h }} год</div></div>
+    {% endfor %}
+    <h2 style="margin-top:22px">Навантаження по тижнях (год)</h2>
+    {% set wmx = (o.weeks|map(attribute=1)|max) if o.weeks else 1 %}
+    <div class="cols">{% for wk, h in o.weeks %}<div class="col"><span class="cv">{{ h|round(1) }}</span><div class="stick" style="height:{{ (h / wmx * 100)|round }}%"></div><span class="cl">{{ wk }}</span></div>{% endfor %}</div>
+  </div>
+  <div class="grid">
+    <div class="card">
+      <h2>Прострочені задачі</h2>
+      {% if o.overdue %}<ul class="clean">{% for a in o.overdue %}<li><b>{{ a.text }}</b><div class="tiny muted">{{ a.owner or 'без власника' }} · до {{ a.due }} · <a href="/meetings/{{ a.meeting_id }}">{{ a.meeting_name }}</a></div></li>{% endfor %}</ul>
+      {% else %}<p class="muted small">Нічого не прострочено 👌</p>{% endif %}
+      <a class="small" href="/actions">Усі задачі →</a>
+    </div>
+    <div class="card">
+      <h2>Продажі: {{ o.sales_calls }} дзвінків</h2>
+      {% if o.top_accounts %}<ul class="clean">{% for acc, n in o.top_accounts %}<li class="row" style="justify-content:space-between"><span>{{ acc }}</span><span class="chip">{{ n }}</span></li>{% endfor %}</ul>{% else %}<p class="muted small">Немає</p>{% endif %}
+      <a class="small" href="/sales">Воронка з дзвінків →</a>
+    </div>
+  </div>
+</div>
+<div class="grid g2" style="margin-top:16px">
+  <div class="card">
+    <h2>Кандидати на «скасувати / зробити асинхронно»</h2>
+    {% if o.async_meetings %}<ul class="clean">{% for m in o.async_meetings %}<li><a href="/meetings/{{ m.id }}"><b>{{ m.name }}</b></a> {{ tchip(m.mtype) }}<div class="tiny muted">{{ m.duration_sec|dur }} · {{ m.analysis.async_reason }}</div></li>{% endfor %}</ul>
+    {% else %}<p class="muted small">Немає — або ще не проаналізовано.</p>{% endif %}
+  </div>
+  <div class="card">
+    <h2>Чекають на аналіз</h2>
+    {% if o.unanalyzed %}<ul class="clean">{% for m in o.unanalyzed %}<li class="row" style="justify-content:space-between"><span><a href="/meetings/{{ m.id }}">{{ m.name }}</a><br><span class="tiny muted">{{ m.happened_at|dt }}</span></span>{{ status(m) }}</li>{% endfor %}</ul>
+    {% else %}<p class="muted small">Все проаналізовано.</p>{% endif %}
+  </div>
+</div>
+{% endif %}
+{% endblock %}

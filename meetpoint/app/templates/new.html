@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Додати запис{% endblock %}
+{% block content %}
+<h1>Завантажити запис</h1><p class="sub">Відео/аудіо (запис Meet із Google Drive, Zoom, диктофон, телефон) — стиснемо, збережемо, транскрибуємо. Або вставте готовий текст / .txt .vtt .srt.</p>
+<form method="post" enctype="multipart/form-data" class="card" style="max-width:780px">
+  <label>Назва</label><input name="name" required placeholder="Напр.: GIS-Point x Компанія — знайомство">
+  <div class="grid g3"><div><label>Коли</label><input type="datetime-local" name="happened_at"></div>
+  <div><label>Тривалість, хв</label><input type="number" name="duration_min" value="30" min="1"></div>
+  <div><label>Тип</label><select name="mtype"><option value="auto">Визначити автоматично</option>{% for k, v in TYPES.items() %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select></div></div>
+  <label>Учасники (email через кому)</label><input name="participants" placeholder="name@client.com, colleague@{{ settings.internal_domain }}">
+  <label>Транскрипт / нотатки</label><textarea name="transcript" placeholder="Спікер: текст…"></textarea>
+  <label>…або файл (відео, аудіо чи текст)</label><input type="file" name="file" accept=".mp4,.webm,.mkv,.mov,.m4a,.mp3,.wav,.ogg,.opus,.aac,.flac,.txt,.vtt,.srt,.md">
+  <div style="margin-top:14px"><button class="btn primary">Додати</button></div>
+</form>
+{% endblock %}

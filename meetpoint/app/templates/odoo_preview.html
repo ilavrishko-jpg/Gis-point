@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Лід в Odoo{% endblock %}
+{% block content %}
+<p class="small"><a href="/meetings/{{ m.id }}">← {{ m.name }}</a></p>
+<h1>Створити лід в Odoo</h1><p class="sub">Крок 1 з 2 — перевірте й відредагуйте. Нічого не записується, доки ви не підтвердите.</p>
+{% if not settings.odoo_ready %}<div class="flash err">Odoo не налаштовано — додайте ODOO_URL, ODOO_DB, ODOO_USER, ODOO_API_KEY у .env</div>{% endif %}
+<form method="post" class="card" style="max-width:780px">
+  <label>Назва ліда</label><input name="name" value="{{ p.name }}" required>
+  <div class="grid g3"><div><label>Компанія</label><input name="partner_name" value="{{ p.partner_name }}"></div>
+  <div><label>Контакт</label><input name="contact_name" value="{{ p.contact_name }}"></div>
+  <div><label>Email</label><input name="email_from" value="{{ p.email_from }}"></div></div>
+  <label>Опис</label><textarea name="description" style="min-height:200px">{{ p.description }}</textarea>
+  <div class="row" style="margin-top:14px"><button class="btn primary" {{ 'disabled' if not settings.odoo_ready }}>Підтвердити й створити</button><a class="btn ghost" href="/meetings/{{ m.id }}">Скасувати</a></div>
+</form>
+{% endblock %}

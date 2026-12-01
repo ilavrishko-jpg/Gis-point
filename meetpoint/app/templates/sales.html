@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Продажі{% endblock %}
+{% block content %}
+<div class="head"><div><h1>Воронка з дзвінків</h1><p class="sub">Етап, запропонований AI за змістом розмови. Перевірте й відправте лід в Odoo одним кліком.</p></div></div>
+<div class="board">
+{% for stage in STAGES %}{% set items = board.get(stage, []) %}
+<div class="lane"><h3><span>{{ stage }}</span><span class="chip">{{ items|length }}</span></h3>
+{% for m in items %}{% set s = m.analysis.sales %}
+<a class="deal" href="/meetings/{{ m.id }}"><b>{{ s.company or m.name }}</b>
+<span class="tiny">{{ s.use_case or '' }}</span>
+<div class="row" style="margin-top:6px"><span class="chip {{ 'ok' if s.interest_level=='high' else ('warn' if s.interest_level=='medium' else 'bad') }}">{{ s.interest_level }}</span>
+{% if not s.next_step %}<span class="chip bad">нема кроку</span>{% endif %}{% if m.odoo_lead_id %}<span class="chip ok">Odoo #{{ m.odoo_lead_id }}</span>{% endif %}</div>
+<div class="tiny" style="margin-top:4px">{{ m.happened_at|dt }}</div></a>
+{% endfor %}</div>
+{% endfor %}
+</div>
+{% if pending %}<div class="card" style="margin-top:16px"><h2>Дзвінки без аналізу ({{ pending|length }})</h2><ul class="clean">
+{% for m in pending %}<li class="row" style="justify-content:space-between"><a href="/meetings/{{ m.id }}">{{ m.name }}</a><form method="post" action="/meetings/{{ m.id }}/analyze"><button class="btn sm">✦ Аналізувати</button></form></li>{% endfor %}</ul></div>{% endif %}
+{% endblock %}
